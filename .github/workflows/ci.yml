@@ -121,3 +121,31 @@ jobs:
 
       - name: Scan Dockerfile and workflows
         run: checkov -d . --framework dockerfile,github_actions --compact --quiet
+
+  
+  dast:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Build and start the app
+        run: |
+          docker build -t devsecops-demo:ci .
+          docker run -d --name app -p 5000:5000 devsecops-demo:ci
+          sleep 5
+          curl --fail http://localhost:5000/
+
+      - name: Attack the app with ZAP (audit mode)
+        run: |
+          chmod 777 "$PWD"
+          docker run --rm --network host -v "$PWD":/zap/wrk:rw \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:5000 -r zap-report.html -I
+
+      - name: Save the ZAP report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-report
+          path: zap-report.html
