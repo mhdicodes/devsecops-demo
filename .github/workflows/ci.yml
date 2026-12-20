@@ -84,7 +84,7 @@ jobs:
         run: docker build -t devsecops-demo:ci .
 
       - name: Scan the image with Trivy
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@0.35.0
         with:
           image-ref: devsecops-demo:ci
           severity: HIGH,CRITICAL
