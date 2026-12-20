@@ -38,7 +38,15 @@ def add_note():
     conn.close()
     return jsonify(status="created"), 201
 
-
+@app.route("/search")
+def search():
+    q = request.args.get("q", "")
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT id, text FROM notes WHERE text LIKE ?", ("%" + q + "%",)
+    ).fetchall()
+    conn.close()
+    return jsonify([dict(r) for r in rows])
 if __name__ == "__main__":
     host = os.environ.get("APP_HOST", "127.0.0.1")
     app.run(host=host, port=5000)
