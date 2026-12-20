@@ -73,3 +73,20 @@ jobs:
 
       - name: Check libraries for known CVEs
         run: pip-audit -r requirements.txt
+  
+  container-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t devsecops-demo:ci .
+
+      - name: Scan the image with Trivy
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: devsecops-demo:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
