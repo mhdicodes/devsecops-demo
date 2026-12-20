@@ -90,3 +90,17 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+      
+      - name: Make the SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: devsecops-demo:ci
+          format: cyclonedx
+          output: sbom.cdx.json
+
+      - name: Save the SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json
