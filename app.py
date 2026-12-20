@@ -42,7 +42,7 @@ def add_note():
 def search():
     q = request.args.get("q", "")
     conn = get_db()
-      rows = conn.execute(
+    rows = conn.execute(
         "SELECT id, text FROM notes WHERE text LIKE ?", ("%" + q + "%",)
     ).fetchall()
     conn.close()
