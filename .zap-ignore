@@ -1,0 +1,4 @@
+# Plugin IDs of ZAP alerts accepted as false positives or accepted risk.
+# One ID per line, with a comment saying who accepted it, why, and until when.
+# Example:
+# 10038  # CSP header: accepted by Chai on 2026-12-22 until 2027-01-31, because ...
