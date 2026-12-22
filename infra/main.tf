@@ -44,8 +44,9 @@ resource "docker_container" "app" {
   }
 
   # The only writable place: a small in-memory folder for the database
-  tmpfs = {
+   tmpfs = {
     "/data" = "rw,noexec,nosuid,size=16m,mode=1777"
+    "/tmp"  = "rw,noexec,nosuid,size=16m,mode=1777"
   }
 
   # Reachable only from the machine itself (localhost)
