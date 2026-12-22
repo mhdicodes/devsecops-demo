@@ -21,10 +21,27 @@ jobs:
           python-version: "3.12"
 
       - name: Install libraries
-        run: pip install -r requirements-dev.txt
+        run: pip install --require-hashes -r requirements-dev.txt
 
       - name: Run tests
         run: python -m pytest
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Ruff
+        run: pip install --require-hashes -r ci/ruff.txt
+
+      - name: Check code style and errors
+        run: ruff check .
 
   secrets-scan:
     runs-on: ubuntu-latest
@@ -118,7 +135,7 @@ jobs:
         run: pip install --require-hashes -r ci/checkov.txt
 
       - name: Scan Dockerfile and workflows
-        run: checkov -d . --framework dockerfile,github_actions --compact --quiet
+        run: checkov -d . --framework dockerfile,github_actions,terraform --compact --quiet
 
   dast:
     runs-on: ubuntu-latest
@@ -133,24 +150,31 @@ jobs:
           sleep 5
           curl --fail http://localhost:5000/
 
-      - name: Attack the app with ZAP (audit mode)
+      - name: Attack the app with ZAP
         run: |
           chmod 777 "$PWD"
           docker run --rm --network host -v "$PWD":/zap/wrk:rw \
-            ghcr.io/zaproxy/zaproxy:stable \
-            zap-baseline.py -t http://localhost:5000 -r zap-report.html -I
+            ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-baseline.py -t http://localhost:5000 -r zap-report.html -J zap-report.json -I
+
+      - name: Quality gate (block on Medium or High)
+        run: python3 scripts/zap_gate.py zap-report.json
 
       - name: Save the ZAP report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: zap-report
-          path: zap-report.html
+          path: |
+            zap-report.html
+            zap-report.json
 
   publish-sign:
     if: github.event_name == 'push'
-    needs: [test, secrets-scan, sast, sca, container-scan, iac-scan, dast]
+    needs: [test, lint, secrets-scan, sast, sca, container-scan, iac-scan, dast]
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     permissions:
       contents: read
       packages: write
@@ -186,3 +210,95 @@ jobs:
           cosign verify "${{ steps.build.outputs.digest }}" \
             --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+  deploy-staging:
+    # Deploy by code (Terraform) and attack the running staging app (DAST)
+    if: github.event_name == 'push'
+    needs: [publish-sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Get the code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@d7d6bc7722e3daa8354c50bcb52f4837da5e9b6a # v3.8.1
+
+      - name: Log in to GitHub registry
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Only signed images can be deployed (verify signature)
+        run: |
+          cosign verify "${{ needs.publish-sign.outputs.digest }}" \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.9
+          terraform_wrapper: false
+
+      - name: Deploy to staging with Terraform
+        run: |
+          terraform -chdir=infra init -input=false
+          terraform -chdir=infra apply -auto-approve -input=false \
+            -var "image=${{ needs.publish-sign.outputs.digest }}"
+          curl --fail --retry 5 --retry-delay 2 http://127.0.0.1:8080/
+
+      - name: Attack staging with ZAP
+        run: |
+          chmod 777 "$PWD"
+          docker run --rm --network host -v "$PWD":/zap/wrk:rw \
+            ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-baseline.py -t http://127.0.0.1:8080 -r zap-staging.html -J zap-staging.json -I
+
+      - name: Quality gate on staging (block on Medium or High)
+        run: python3 scripts/zap_gate.py zap-staging.json
+
+      - name: Remove staging
+        if: always()
+        run: |
+          terraform -chdir=infra destroy -auto-approve -input=false \
+            -var "image=${{ needs.publish-sign.outputs.digest }}" || true
+
+      - name: Save the staging ZAP report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zap-staging-report
+          path: |
+            zap-staging.html
+            zap-staging.json
+
+  notify:
+    # Block and notify: open an issue when the pipeline fails on main,
+    # close it when it works again. The issue lifetime is the MTTR metric.
+    if: always() && github.event_name == 'push'
+    needs: [test, lint, secrets-scan, sast, sca, container-scan, iac-scan, dast, publish-sign, deploy-staging]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or close the pipeline issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED: ${{ contains(needs.*.result, 'failure') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$FAILED" = "true" ]; then
+            gh label create pipeline-failure --color C8283A --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+            gh issue create --repo "$GITHUB_REPOSITORY" --label pipeline-failure \
+              --title "Pipeline failed on main (run ${{ github.run_number }})" \
+              --body "The pipeline failed and the delivery was blocked. Run: $RUN_URL"
+          else
+            for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --label pipeline-failure --state open --json number --jq '.[].number'); do
+              gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "Fixed. The pipeline is green again: $RUN_URL"
+            done
+          fi
