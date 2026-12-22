@@ -7,8 +7,8 @@ RUN python -m venv /opt/venv \
 
 # Stage 2: small final image, no build tools, non-root user
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
-# The app does not need setuptools or wheel, so remove them (fixes CVE-2025-47273)
-RUN pip uninstall -y setuptools wheel
+# The app does not need setuptools. Remove every copy (fixes CVE-2025-47273)
+RUN pip uninstall -y setuptools wheel; find /usr/local -iname 'setuptools*' -prune -exec rm -rf {} +
 COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
