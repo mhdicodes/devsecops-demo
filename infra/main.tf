@@ -35,7 +35,7 @@ resource "docker_container" "app" {
   read_only     = true
   memory        = 256
   cpu_shares    = 512
-  pids_limit    = 100
+ 
   restart       = "no"
   security_opts = ["no-new-privileges"]
 
